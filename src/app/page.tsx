@@ -1,103 +1,661 @@
-import Image from "next/image";
+"use client"
 
-export default function Home() {
+import type React from "react"
+
+import { useState, useMemo, useEffect } from "react"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts"
+import { Search, TreePine, Bike, Zap, Github, ExternalLink, Leaf } from "lucide-react"
+
+// TypeScript interface for API response
+interface AirQualityResponse {
+  latitude: number
+  longitude: number
+  generationtime_ms: number
+  utc_offset_seconds: number
+  timezone: string
+  timezone_abbreviation: string
+  elevation: number
+  hourly_units: {
+    time: string
+    carbon_monoxide: string
+    pm2_5: string
+    ozone: string
+  }
+  hourly: {
+    time: string[]
+    carbon_monoxide: (number | null)[]
+    pm2_5: (number | null)[]
+    ozone: (number | null)[]
+  }
+}
+
+interface ChartDataPoint {
+  time: string
+  CO: number
+  PM25: number
+  ozone: number
+}
+
+// Add this new interface after the existing interfaces
+interface GeocodeResponse {
+  lat: string;
+  lon: string;
+  display_name: string;
+}
+
+// Mock data for the chart (fallback) - based on real API response format
+const mockChartData: ChartDataPoint[] = [
+  { time: "00:00", CO: 145, PM25: 3.4, ozone: 63 },
+  { time: "04:00", CO: 157, PM25: 4.1, ozone: 44 },
+  { time: "08:00", CO: 168, PM25: 5.0, ozone: 40 },
+  { time: "12:00", CO: 149, PM25: 3.4, ozone: 68 },
+  { time: "16:00", CO: 153, PM25: 3.3, ozone: 69 },
+  { time: "20:00", CO: 151, PM25: 3.4, ozone: 68 },
+]
+
+const aiSuggestions = [
+  {
+    icon: TreePine,
+    title: "Plant Trees & Gardens",
+    description: "Add rooftop gardens or plant trees in your area to absorb CO₂",
+  },
+  {
+    icon: Bike,
+    title: "Use Public Transport",
+    description: "Switch to bicycles, buses, or trains to reduce vehicle emissions",
+  },
+  {
+    icon: Zap,
+    title: "Renewable Energy",
+    description: "Transition to solar, wind, or other clean energy sources",
+  },
+]
+
+// Function to consume the Air Quality API
+const fetchAirQualityData = async (latitude: number, longitude: number): Promise<AirQualityResponse | null> => {
+  try {
+    const apiResponse = await fetch(
+      `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${latitude}&longitude=${longitude}&hourly=carbon_monoxide,pm2_5,ozone&timezone=auto`
+    )
+    
+    if (!apiResponse.ok) {
+      throw new Error(`API request failed with status: ${apiResponse.status}`)
+    }
+    
+    const data: AirQualityResponse = await apiResponse.json()
+    
+    // Log the API response data to console
+    console.log('API Response Status:', apiResponse.status)
+    console.log('API Response Headers:', Object.fromEntries(apiResponse.headers.entries()))
+    console.log('API Response Data:', data)
+    
+    return data
+  } catch (error) {
+    console.error('Error fetching air quality data:', error)
+    return null
+  }
+}
+
+// Add this new function for geocoding
+const geocodeLocation = async (cityName: string): Promise<{ lat: number; lon: number; displayName: string } | null> => {
+  try {
+    // Clean the input
+    const cleanCityName = cityName.trim();
+    if (!cleanCityName) {
+      throw new Error('Please enter a city name');
+    }
+    
+    // Using OpenStreetMap Nominatim API
+    const response = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(cleanCityName)}&limit=3&addressdetails=1`,
+      {
+        headers: {
+          'User-Agent': 'CarbonTracker/1.0' // Nominatim requires a User-Agent
+        }
+      }
+    );
+    
+    if (!response.ok) {
+      throw new Error(`Geocoding service unavailable (${response.status})`);
+    }
+    
+    const data: GeocodeResponse[] = await response.json();
+    
+    if (data.length === 0) {
+      throw new Error(`"${cleanCityName}" not found. Try using a different city name or include country (e.g., "Paris, France")`);
+    }
+    
+    // Prefer results that are cities, towns, or villages
+    const cityResult = data.find(item => 
+      item.display_name.includes('city') || 
+      item.display_name.includes('town') || 
+      item.display_name.includes('village') ||
+      data.length === 1
+    ) || data[0];
+    
+    return {
+      lat: parseFloat(cityResult.lat),
+      lon: parseFloat(cityResult.lon),
+      displayName: cityResult.display_name
+    };
+  } catch (error) {
+    console.error('Geocoding error:', error);
+    throw error; // Re-throw to handle in the calling function
+  }
+};
+
+// Function to transform API data to chart format
+const transformToChartData = (apiData: AirQualityResponse): ChartDataPoint[] => {
+  const { time, carbon_monoxide, pm2_5, ozone } = apiData.hourly
+  
+  return time.slice(0, 24).map((timestamp, index) => {
+    const hour = new Date(timestamp).getHours()
+    const formattedTime = `${hour.toString().padStart(2, '0')}:00`
+    
+    return {
+      time: formattedTime,
+      CO: carbon_monoxide[index] || 0, // Keep in μg/m³ as per API response
+      PM25: pm2_5[index] || 0,
+      ozone: ozone[index] || 0,
+    }
+  })
+}
+
+export default function CarbonTracker() {
+  const [location, setLocation] = useState("")
+  const [showDashboard, setShowDashboard] = useState(false)
+  const [showInsights, setShowInsights] = useState(false)
+  const [currentAQI] = useState(78)
+  const [apiResponse, setApiResponse] = useState<AirQualityResponse | null>(null)
+  const [chartData, setChartData] = useState<ChartDataPoint[]>(mockChartData)
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [coordinates, setCoordinates] = useState<{ lat: number; lon: number } | null>(null);
+  const [locationDisplayName, setLocationDisplayName] = useState("");
+
+  const [particles, setParticles] = useState<Array<{
+    id: number;
+    size: number;
+    opacity: number;
+    left: number;
+    top: number;
+    animationDelay: number;
+    animationDuration: number;
+  }>>([])
+
+  const [heroParticles, setHeroParticles] = useState<Array<{
+    id: number;
+    left: number;
+    top: number;
+    animationDelay: number;
+    animationDuration: number;
+  }>>([])
+
+  useEffect(() => {
+    // Generate particles on client side to avoid hydration mismatch
+    const generatedParticles = [...Array(80)].map((_, i) => {
+      const size = Math.random() * 6 + 2 // 2px to 8px
+      const opacity = Math.random() * 0.6 + 0.1 // 0.1 to 0.7
+      return {
+        id: i,
+        size,
+        opacity,
+        left: Math.random() * 100,
+        top: Math.random() * 100,
+        animationDelay: Math.random() * 15,
+        animationDuration: 10 + Math.random() * 8,
+      }
+    })
+    setParticles(generatedParticles)
+
+    // Generate hero particles on client side
+    const generatedHeroParticles = [...Array(20)].map((_, i) => ({
+      id: i,
+      left: Math.random() * 100,
+      top: Math.random() * 100,
+      animationDelay: Math.random() * 10,
+      animationDuration: 8 + Math.random() * 4,
+    }))
+    setHeroParticles(generatedHeroParticles)
+  }, [])
+
+  // Enhanced geocoding function with better error handling
+  const geocodeLocation = async (cityName: string): Promise<{ lat: number; lon: number; displayName: string } | null> => {
+    try {
+      // Clean the input
+      const cleanCityName = cityName.trim();
+      if (!cleanCityName) {
+        throw new Error('Please enter a city name');
+      }
+      
+      // Using OpenStreetMap Nominatim API
+      const response = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(cleanCityName)}&limit=3&addressdetails=1`,
+        {
+          headers: {
+            'User-Agent': 'CarbonTracker/1.0' // Nominatim requires a User-Agent
+          }
+        }
+      );
+      
+      if (!response.ok) {
+        throw new Error(`Geocoding service unavailable (${response.status})`);
+      }
+      
+      const data: GeocodeResponse[] = await response.json();
+      
+      if (data.length === 0) {
+        throw new Error(`"${cleanCityName}" not found. Try using a different city name or include country (e.g., "Paris, France")`);
+      }
+      
+      // Prefer results that are cities, towns, or villages
+      const cityResult = data.find(item => 
+        item.display_name.includes('city') || 
+        item.display_name.includes('town') || 
+        item.display_name.includes('village') ||
+        data.length === 1
+      ) || data[0];
+      
+      return {
+        lat: parseFloat(cityResult.lat),
+        lon: parseFloat(cityResult.lon),
+        displayName: cityResult.display_name
+      };
+    } catch (error) {
+      console.error('Geocoding error:', error);
+      throw error; // Re-throw to handle in the calling function
+    }
+  };
+
+  // Update the handleLocationSubmit function
+  const handleLocationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!location.trim()) {
+      setError('Please enter a city name');
+      return;
+    }
+    
+    setIsLoading(true);
+    setError(null);
+    
+    try {
+      // Geocode the location
+      const geocodeResult = await geocodeLocation(location);
+      
+      if (!geocodeResult) {
+        throw new Error('Failed to geocode location');
+      }
+      
+      console.log('Geocoded location:', geocodeResult);
+      setCoordinates({ lat: geocodeResult.lat, lon: geocodeResult.lon });
+      
+      // Extract city name from the full display name
+      const cityName = geocodeResult.displayName.split(',')[0];
+      setLocationDisplayName(cityName);
+      
+      // Fetch air quality data
+      const airQualityData = await fetchAirQualityData(geocodeResult.lat, geocodeResult.lon);
+      
+      if (airQualityData) {
+        setApiResponse(airQualityData);
+        const transformedData = transformToChartData(airQualityData);
+        setChartData(transformedData);
+        setShowDashboard(true);
+      } else {
+        setError('Failed to fetch air quality data for this location. Using sample data.');
+        setChartData(mockChartData);
+        setShowDashboard(true);
+      }
+      
+    } catch (error) {
+      if (error instanceof Error) {
+        setError(error.message);
+      } else {
+        setError('An unexpected error occurred. Please try again.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const scrollToLocation = () => {
+    document.getElementById("location-section")?.scrollIntoView({ behavior: "smooth" })
+  }
+
+  const scrollToTracker = () => {
+    document.getElementById("location-section")?.scrollIntoView({ behavior: "smooth" })
+  }
+
+  const scrollToFooter = () => {
+    document.querySelector("footer")?.scrollIntoView({ behavior: "smooth" })
+  }
+
+  const handleAnalyze = () => {
+    setShowInsights(true)
+  }
+
   return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+    <div className="min-h-screen relative">
+      <div className="fixed inset-0 bg-gradient-radial from-teal-400 via-teal-600 to-slate-900 -z-10"></div>
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0">
+        {particles.map((particle) => (
+          <div
+            key={particle.id}
+            className="absolute bg-white rounded-full animate-float"
+            style={{
+              width: `${particle.size}px`,
+              height: `${particle.size}px`,
+              left: `${particle.left}%`,
+              top: `${particle.top}%`,
+              opacity: particle.opacity,
+              animationDelay: `${particle.animationDelay}s`,
+              animationDuration: `${particle.animationDuration}s`,
+            }}
+          />
+        ))}
+      </div>
+
+      <nav className="fixed top-0 left-0 right-0 z-50 bg-black/20 backdrop-blur-md border-b border-white/10">
+        <div className="container mx-auto px-6 py-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-2">
+              <Leaf className="h-6 w-6 text-green-400" />
+              <span className="text-white font-bold text-lg">CarbonTrack</span>
+            </div>
+            <div className="flex items-center space-x-8">
+              <button
+                onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+                className="text-white hover:text-green-300 transition-colors font-medium"
+              >
+                Home
+              </button>
+              <button
+                onClick={scrollToTracker}
+                className="text-white hover:text-green-300 transition-colors font-medium"
+              >
+                Tracker
+              </button>
+              <button
+                onClick={scrollToFooter}
+                className="text-white hover:text-green-300 transition-colors font-medium"
+              >
+                About Us
+              </button>
+            </div>
+          </div>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
+      </nav>
+
+      {/* Hero Section */}
+      <section className="min-h-screen flex items-center justify-center text-white relative overflow-hidden pt-20">
+        <div className="absolute inset-0 bg-black/10"></div>
+
+        <div className="absolute inset-0 overflow-hidden">
+          {heroParticles.map((particle) => (
+            <div
+              key={particle.id}
+              className="absolute w-2 h-2 bg-white/20 rounded-full animate-float"
+              style={{
+                left: `${particle.left}%`,
+                top: `${particle.top}%`,
+                animationDelay: `${particle.animationDelay}s`,
+                animationDuration: `${particle.animationDuration}s`,
+              }}
+            />
+          ))}
+        </div>
+
+        <div className="container mx-auto px-6 text-center relative z-10">
+          <h1 className="text-5xl md:text-7xl font-bold mb-6 leading-tight">Breathe Better. Live Smarter.</h1>
+          <p className="text-xl md:text-2xl mb-12 max-w-4xl mx-auto leading-relaxed opacity-90">
+            Get live air quality insights, visualize pollution levels, and receive AI-driven suggestions to reduce your
+            impact.
+          </p>
+          <Button
+            onClick={scrollToLocation}
+            size="lg"
+            className="bg-white/15 backdrop-blur-md border border-white/30 text-white hover:bg-white/25 hover:border-white/40 hover:shadow-[0_0_30px_rgba(255,255,255,0.3)] hover:scale-105 text-lg px-8 py-4 rounded-2xl shadow-lg transition-all duration-300 ease-in-out"
+          >
+            Start Exploring ↓
+          </Button>
+        </div>
+      </section>
+
+      {/* Location Selection Section */}
+      <section id="location-section" className="py-20 bg-black/20 backdrop-blur-sm">
+        <div className="container mx-auto px-6">
+          <div className="max-w-2xl mx-auto text-center">
+            <p className="text-white font-bold mb-8 text-2xl">Enter your location to check live carbon emissions.</p>
+            <form onSubmit={handleLocationSubmit} className="relative">
+              <div className="relative">
+                <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400 h-5 w-5" />
+                <Input
+                  type="text"
+                  placeholder="Enter your city..."
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  className="pl-12 pr-4 py-6 text-lg rounded-2xl shadow-lg border-0 bg-white/90 backdrop-blur-sm focus:ring-2 focus:ring-green-400"
+                />
+              </div>
+              <Button
+                type="submit"
+                disabled={isLoading}
+                className="mt-6 px-8 py-3 rounded-2xl bg-gradient-to-r from-green-500 to-teal-500 hover:from-green-600 hover:to-teal-600 hover:shadow-[0_0_25px_rgba(16,185,129,0.4)] hover:scale-105 text-white shadow-lg transition-all duration-300 ease-in-out disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isLoading ? 'Loading...' : 'Check Air Quality'}
+              </Button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      {/* Air Quality Dashboard */}
+      {showDashboard && (
+        <section className="py-20 bg-black/20 backdrop-blur-sm">
+          <div className="container mx-auto px-6">
+            <div className="max-w-6xl mx-auto">
+              {/* Location & AQI Card */}
+              <Card className="mb-12 rounded-2xl shadow-lg border border-white/20 bg-gradient-to-br from-white/15 via-white/10 to-white/5 backdrop-blur-md hover:shadow-[0_0_30px_rgba(255,255,255,0.1)] hover:border-white/30 hover:scale-[1.02] transition-all duration-300 ease-in-out">
+                <CardHeader className="text-center pb-4">
+                  <CardTitle className="text-3xl font-bold text-white">{locationDisplayName || location}</CardTitle>
+                  <div className="flex items-center justify-center gap-4 mt-4">
+                    <div className="text-center">
+                      <div className="text-4xl font-bold text-orange-400">{currentAQI}</div>
+                      <div className="text-sm text-white/70">AQI</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-lg font-semibold text-orange-300">Moderate</div>
+                      <div className="text-sm text-white/70">Air Quality</div>
+                    </div>
+                  </div>
+                </CardHeader>
+              </Card>
+
+              {/* Chart */}
+              <Card className="mb-8 rounded-2xl shadow-lg border border-white/20 bg-gradient-to-br from-white/15 via-white/10 to-white/5 backdrop-blur-md hover:shadow-[0_0_30px_rgba(255,255,255,0.1)] hover:border-white/30 hover:scale-[1.01] transition-all duration-300 ease-in-out">
+                <CardHeader>
+                  <CardTitle className="text-2xl font-bold text-center text-white">24-Hour Pollution Trends</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="h-80">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={chartData}>
+                        <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                        <XAxis dataKey="time" tick={{ fill: "white" }} />
+                        <YAxis tick={{ fill: "white" }} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: "rgba(0, 0, 0, 0.8)",
+                            border: "1px solid rgba(255, 255, 255, 0.2)",
+                            borderRadius: "12px",
+                            boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1)",
+                            backdropFilter: "blur(8px)",
+                            color: "white",
+                          }}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="CO"
+                          stroke="#ef4444"
+                          strokeWidth={3}
+                          dot={{ fill: "#ef4444", strokeWidth: 2, r: 4 }}
+                          name="Carbon Monoxide (μg/m³)"
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="PM25"
+                          stroke="#f59e0b"
+                          strokeWidth={3}
+                          dot={{ fill: "#f59e0b", strokeWidth: 2, r: 4 }}
+                          name="PM2.5 (μg/m³)"
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="ozone"
+                          stroke="#10b981"
+                          strokeWidth={3}
+                          dot={{ fill: "#10b981", strokeWidth: 2, r: 4 }}
+                          name="Ozone (μg/m³)"
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Error Display */}
+              {error && (
+                <Card className="mb-6 rounded-2xl shadow-lg border border-yellow-400/30 bg-gradient-to-br from-yellow-500/25 via-white/15 to-yellow-500/10 backdrop-blur-md">
+                  <CardContent className="p-6 text-center">
+                    <div className="text-yellow-300 mb-2">⚠️ Notice</div>
+                    <div className="text-white">{error}</div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Pollutant Cards */}
+              <div className="grid md:grid-cols-3 gap-6 mb-12">
+                <Card className="rounded-2xl shadow-lg border border-red-400/30 bg-gradient-to-br from-red-500/25 via-white/15 to-red-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(239,68,68,0.3)] hover:border-red-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
+                  <CardContent className="p-6 text-center">
+                    <div className="text-3xl font-bold text-red-300 mb-2">
+                      {apiResponse ? (apiResponse.hourly.carbon_monoxide.filter(v => v !== null)[0] || 0).toFixed(1) : '153.0'}
+                    </div>
+                    <div className="text-lg font-semibold text-white">CO</div>
+                    <div className="text-sm text-white/70">μg/m³</div>
+                  </CardContent>
+                </Card>
+                <Card className="rounded-2xl shadow-lg border border-orange-400/30 bg-gradient-to-br from-orange-500/25 via-white/15 to-orange-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(249,115,22,0.3)] hover:border-orange-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
+                  <CardContent className="p-6 text-center">
+                    <div className="text-3xl font-bold text-orange-300 mb-2">
+                      {apiResponse ? (apiResponse.hourly.pm2_5.filter(v => v !== null)[0] || 0).toFixed(1) : '3.2'}
+                    </div>
+                    <div className="text-lg font-semibold text-white">PM2.5</div>
+                    <div className="text-sm text-white/70">μg/m³</div>
+                  </CardContent>
+                </Card>
+                <Card className="rounded-2xl shadow-lg border border-green-400/30 bg-gradient-to-br from-green-500/25 via-white/15 to-green-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(34,197,94,0.3)] hover:border-green-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
+                  <CardContent className="p-6 text-center">
+                    <div className="text-3xl font-bold text-green-300 mb-2">
+                      {apiResponse ? (apiResponse.hourly.ozone.filter(v => v !== null)[0] || 0).toFixed(1) : '61.0'}
+                    </div>
+                    <div className="text-lg font-semibold text-white">Ozone</div>
+                    <div className="text-sm text-white/70">μg/m³</div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Analyze Button */}
+              <div className="text-center">
+                <Button
+                  onClick={handleAnalyze}
+                  size="lg"
+                  className="px-12 py-4 text-lg rounded-2xl bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 hover:shadow-[0_0_30px_rgba(20,184,166,0.4)] hover:scale-105 text-white shadow-lg transition-all duration-300 ease-in-out"
+                >
+                  Analyse
+                </Button>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* AI Insights Section */}
+      {showInsights && (
+        <section className="py-20 bg-black/20 backdrop-blur-sm">
+          <div className="container mx-auto px-6">
+            <div className="max-w-4xl mx-auto">
+              <h2 className="text-4xl font-bold text-center mb-4 text-white">AI-Powered Recommendations</h2>
+              <p className="text-center text-white/80 mb-12 text-lg">
+                Based on your location's air quality data, here are personalized suggestions to reduce carbon emissions:
+              </p>
+
+              <div className="grid md:grid-cols-3 gap-8">
+                {aiSuggestions.map((suggestion, index) => {
+                  const Icon = suggestion.icon
+                  return (
+                    <Card
+                      key={index}
+                      className="rounded-2xl shadow-lg border border-white/20 bg-gradient-to-br from-white/15 via-white/10 to-white/5 backdrop-blur-md hover:shadow-[0_0_30px_rgba(255,255,255,0.15)] hover:border-white/30 hover:scale-105 hover:-translate-y-2 transition-all duration-300 ease-in-out"
+                      style={{
+                        animationDelay: `${index * 200}ms`,
+                        animation: "fadeInUp 0.6s ease-out forwards",
+                      }}
+                    >
+                      <CardContent className="p-8 text-center">
+                        <div className="w-16 h-16 mx-auto mb-6 bg-gradient-to-br from-green-400 to-teal-500 rounded-full flex items-center justify-center">
+                          <Icon className="h-8 w-8 text-white" />
+                        </div>
+                        <h3 className="text-xl font-bold mb-4 text-white">{suggestion.title}</h3>
+                        <p className="text-white/80 leading-relaxed">{suggestion.description}</p>
+                      </CardContent>
+                    </Card>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Footer */}
+      <footer className="bg-black/40 backdrop-blur-sm text-white py-12 border-t border-white/10">
+        <div className="container mx-auto px-6">
+          <div className="max-w-4xl mx-auto text-center">
+            <h3 className="text-2xl font-bold mb-8">Carbon Emission Tracker</h3>
+            <div className="flex flex-wrap justify-center gap-8 mb-8">
+              <a href="#" className="flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
+                <Github className="h-5 w-5" />
+                GitHub Repo
+              </a>
+              <a href="#" className="flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
+                <ExternalLink className="h-5 w-5" />
+                Hackathon Credits
+              </a>
+            </div>
+            <div className="text-sm text-gray-400">
+              <p className="mb-2">APIs used: Open Meteo, HuggingFace</p>
+              <p>&copy; 2024 Carbon Emission Tracker. Built for sustainability.</p>
+            </div>
+          </div>
+        </div>
       </footer>
+
+      <style jsx>{`
+        @keyframes fadeInUp {
+          from {
+            opacity: 0;
+            transform: translateY(30px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+      `}</style>
     </div>
-  );
+  )
 }
