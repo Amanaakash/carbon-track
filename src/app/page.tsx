@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts"
-import { Search, TreePine, Bike, Zap, Github, ExternalLink, Leaf } from "lucide-react"
+import { Search, Github, ExternalLink, Leaf } from "lucide-react"
 
 // TypeScript interface for API response
 interface AirQualityResponse {
@@ -56,23 +56,89 @@ const mockChartData: ChartDataPoint[] = [
   { time: "20:00", CO: 151, PM25: 3.4, ozone: 68 },
 ]
 
-const aiSuggestions = [
+// Default suggestions as fallback
+const defaultSuggestions = [
   {
-    icon: TreePine,
+    number: 1,
     title: "Plant Trees & Gardens",
     description: "Add rooftop gardens or plant trees in your area to absorb CO₂",
   },
   {
-    icon: Bike,
+    number: 2,
     title: "Use Public Transport",
     description: "Switch to bicycles, buses, or trains to reduce vehicle emissions",
   },
   {
-    icon: Zap,
+    number: 3,
     title: "Renewable Energy",
     description: "Transition to solar, wind, or other clean energy sources",
   },
 ]
+
+// Interface for AI suggestion response
+interface AISuggestion {
+  heading: string;
+  description: string;
+}
+
+interface OpenRouterResponse {
+  suggestions: AISuggestion[];
+}
+
+// Function to call OpenRouter API for AI suggestions
+const fetchAISuggestions = async (pm25: number, co: number, ozone: number): Promise<OpenRouterResponse | null> => {
+  try {
+    const openRouterToken = process.env.NEXT_PUBLIC_OPENROUTER_API_KEY;
+    
+    if (!openRouterToken) {
+      console.warn('OpenRouter API key not found. Using default suggestions.');
+      return null;
+    }
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${openRouterToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        "model": "openai/gpt-oss-20b:free",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are an assistant that generates eco-friendly recommendations based on air quality data."
+          },
+          {
+            "role": "user",
+            "content": `Input: PM2.5=${pm25}, CO=${co}ppm, Ozone=${ozone}.\n\nTask:\n- Provide exactly 3 suggestions to reduce carbon emissions or improve air quality.\n- Return ONLY a valid JSON response.\n- Each suggestion must contain:\n   - "heading": A short title (maximum 4 words).\n   - "description": A concise sentence (1–2 lines).\n\nOutput format example:\n{\n  "suggestions": [\n    {\n      "heading": "Plant Trees",\n      "description": "Add rooftop gardens or plant trees to absorb CO₂."\n    },\n    {\n      "heading": "Public Transport",\n      "description": "Use buses, trains, or bicycles to reduce vehicle emissions."\n    },\n    {\n      "heading": "Clean Energy",\n      "description": "Switch to solar or wind energy for sustainable power."\n    }\n  ]\n}`
+          }
+        ]
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error(`OpenRouter API request failed with status: ${response.status}`);
+    }
+
+    const data = await response.json();
+    
+    // Extract the content from the OpenRouter response
+    const content = data.choices?.[0]?.message?.content;
+    if (!content) {
+      throw new Error('No content received from OpenRouter API');
+    }
+
+    // Parse the JSON content
+    const parsedContent = JSON.parse(content);
+    
+    console.log('AI suggestions received:', parsedContent);
+    return parsedContent;
+    
+  } catch (error) {
+    console.error('Error fetching AI suggestions:', error);
+    return null;
+  }
+};
 
 // Function to consume the Air Quality API
 const fetchAirQualityData = async (latitude: number, longitude: number): Promise<AirQualityResponse | null> => {
@@ -175,6 +241,8 @@ export default function CarbonTracker() {
   const [error, setError] = useState<string | null>(null)
   const [coordinates, setCoordinates] = useState<{ lat: number; lon: number } | null>(null);
   const [locationDisplayName, setLocationDisplayName] = useState("");
+  const [aiSuggestions, setAiSuggestions] = useState(defaultSuggestions);
+  const [isLoadingAI, setIsLoadingAI] = useState(false);
 
   const [particles, setParticles] = useState<Array<{
     id: number;
@@ -333,8 +401,54 @@ export default function CarbonTracker() {
     document.querySelector("footer")?.scrollIntoView({ behavior: "smooth" })
   }
 
-  const handleAnalyze = () => {
-    setShowInsights(true)
+  const handleAnalyze = async () => {
+    setIsLoadingAI(true);
+    setShowInsights(true);
+    
+    try {
+      // Get current air quality values
+      let pm25Value = 0;
+      let coValue = 0;
+      let ozoneValue = 0;
+      
+      if (apiResponse) {
+        // Get the first non-null values from the API response
+        pm25Value = apiResponse.hourly.pm2_5.find(v => v !== null) || 0;
+        coValue = apiResponse.hourly.carbon_monoxide.find(v => v !== null) || 0;
+        ozoneValue = apiResponse.hourly.ozone.find(v => v !== null) || 0;
+      } else {
+        // Use mock data values if no API response
+        pm25Value = mockChartData[0].PM25;
+        coValue = mockChartData[0].CO;
+        ozoneValue = mockChartData[0].ozone;
+      }
+      
+      console.log('Fetching AI suggestions with values:', { pm25Value, coValue, ozoneValue });
+      
+      // Fetch AI suggestions
+      const aiResponse = await fetchAISuggestions(pm25Value, coValue, ozoneValue);
+      
+      if (aiResponse && aiResponse.suggestions && aiResponse.suggestions.length === 3) {
+        // Transform AI response to match our component structure
+        const transformedSuggestions = aiResponse.suggestions.map((suggestion, index) => ({
+          number: index + 1,
+          title: suggestion.heading,
+          description: suggestion.description,
+        }));
+        
+        setAiSuggestions(transformedSuggestions);
+      } else {
+        // Fallback to default suggestions if AI response is invalid
+        console.warn('Invalid AI response, using default suggestions');
+        setAiSuggestions(defaultSuggestions);
+      }
+    } catch (error) {
+      console.error('Error in handleAnalyze:', error);
+      // Fallback to default suggestions on error
+      setAiSuggestions(defaultSuggestions);
+    } finally {
+      setIsLoadingAI(false);
+    }
   }
 
   return (
@@ -572,10 +686,11 @@ export default function CarbonTracker() {
               <div className="text-center">
                 <Button
                   onClick={handleAnalyze}
+                  disabled={isLoadingAI}
                   size="lg"
-                  className="px-12 py-4 text-lg rounded-2xl bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 hover:shadow-[0_0_30px_rgba(20,184,166,0.4)] hover:scale-105 text-white shadow-lg transition-all duration-300 ease-in-out"
+                  className="px-12 py-4 text-lg rounded-2xl bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 hover:shadow-[0_0_30px_rgba(20,184,166,0.4)] hover:scale-105 text-white shadow-lg transition-all duration-300 ease-in-out disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Analyse
+                  {isLoadingAI ? 'Analyzing...' : 'Analyse'}
                 </Button>
               </div>
             </div>
@@ -593,9 +708,17 @@ export default function CarbonTracker() {
                 Based on your location's air quality data, here are personalized suggestions to reduce carbon emissions:
               </p>
 
+              {isLoadingAI && (
+                <div className="text-center mb-8">
+                  <div className="inline-flex items-center px-6 py-3 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20">
+                    <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white mr-3"></div>
+                    <span className="text-white">Generating AI-powered recommendations...</span>
+                  </div>
+                </div>
+              )}
+
               <div className="grid md:grid-cols-3 gap-8">
                 {aiSuggestions.map((suggestion, index) => {
-                  const Icon = suggestion.icon
                   return (
                     <Card
                       key={index}
@@ -607,7 +730,7 @@ export default function CarbonTracker() {
                     >
                       <CardContent className="p-8 text-center">
                         <div className="w-16 h-16 mx-auto mb-6 bg-gradient-to-br from-green-400 to-teal-500 rounded-full flex items-center justify-center">
-                          <Icon className="h-8 w-8 text-white" />
+                          <span className="text-2xl font-bold text-white">{suggestion.number}</span>
                         </div>
                         <h3 className="text-xl font-bold mb-4 text-white">{suggestion.title}</h3>
                         <p className="text-white/80 leading-relaxed">{suggestion.description}</p>
