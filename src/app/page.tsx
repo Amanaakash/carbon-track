@@ -165,53 +165,7 @@ const fetchAirQualityData = async (latitude: number, longitude: number): Promise
   }
 }
 
-// Add this new function for geocoding
-const geocodeLocation = async (cityName: string): Promise<{ lat: number; lon: number; displayName: string } | null> => {
-  try {
-    // Clean the input
-    const cleanCityName = cityName.trim();
-    if (!cleanCityName) {
-      throw new Error('Please enter a city name');
-    }
-    
-    // Using OpenStreetMap Nominatim API
-    const response = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(cleanCityName)}&limit=3&addressdetails=1`,
-      {
-        headers: {
-          'User-Agent': 'CarbonTracker/1.0' // Nominatim requires a User-Agent
-        }
-      }
-    );
-    
-    if (!response.ok) {
-      throw new Error(`Geocoding service unavailable (${response.status})`);
-    }
-    
-    const data: GeocodeResponse[] = await response.json();
-    
-    if (data.length === 0) {
-      throw new Error(`"${cleanCityName}" not found. Try using a different city name or include country (e.g., "Paris, France")`);
-    }
-    
-    // Prefer results that are cities, towns, or villages
-    const cityResult = data.find(item => 
-      item.display_name.includes('city') || 
-      item.display_name.includes('town') || 
-      item.display_name.includes('village') ||
-      data.length === 1
-    ) || data[0];
-    
-    return {
-      lat: parseFloat(cityResult.lat),
-      lon: parseFloat(cityResult.lon),
-      displayName: cityResult.display_name
-    };
-  } catch (error) {
-    console.error('Geocoding error:', error);
-    throw error; // Re-throw to handle in the calling function
-  }
-};
+
 
 // AQI calculation functions
 const calculatePM25AQI = (pm25: number): number => {
@@ -291,7 +245,7 @@ export default function CarbonTracker() {
   const [chartData, setChartData] = useState<ChartDataPoint[]>(mockChartData)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [coordinates, setCoordinates] = useState<{ lat: number; lon: number } | null>(null);
+
   const [locationDisplayName, setLocationDisplayName] = useState("");
   const [aiSuggestions, setAiSuggestions] = useState(defaultSuggestions);
   const [isLoadingAI, setIsLoadingAI] = useState(false);
@@ -441,7 +395,6 @@ export default function CarbonTracker() {
       }
       
       console.log('Geocoded location:', geocodeResult);
-      setCoordinates({ lat: geocodeResult.lat, lon: geocodeResult.lon });
       
       // Extract city name from the full display name
       const cityName = geocodeResult.displayName.split(',')[0];
@@ -774,7 +727,7 @@ export default function CarbonTracker() {
             <div className="max-w-4xl mx-auto">
               <h2 className="text-4xl font-bold text-center mb-4 text-white">AI-Powered Recommendations</h2>
               <p className="text-center text-white/80 mb-12 text-lg">
-                Based on your location's air quality data, here are personalized suggestions to reduce carbon emissions:
+                Based on your location&apos;s air quality data, here are personalized suggestions to reduce carbon emissions:
               </p>
 
               {isLoadingAI && (
