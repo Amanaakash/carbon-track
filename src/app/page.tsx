@@ -213,6 +213,59 @@ const geocodeLocation = async (cityName: string): Promise<{ lat: number; lon: nu
   }
 };
 
+// AQI calculation functions
+const calculatePM25AQI = (pm25: number): number => {
+  if (pm25 <= 12.0) return Math.round((50 / 12.0) * pm25)
+  if (pm25 <= 35.4) return Math.round(((100 - 51) / (35.4 - 12.1)) * (pm25 - 12.1) + 51)
+  if (pm25 <= 55.4) return Math.round(((150 - 101) / (55.4 - 35.5)) * (pm25 - 35.5) + 101)
+  if (pm25 <= 150.4) return Math.round(((200 - 151) / (150.4 - 55.5)) * (pm25 - 55.5) + 151)
+  if (pm25 <= 250.4) return Math.round(((300 - 201) / (250.4 - 150.5)) * (pm25 - 150.5) + 201)
+  return Math.round(((500 - 301) / (500.4 - 250.5)) * (pm25 - 250.5) + 301)
+}
+
+const calculateOzoneAQI = (ozone: number): number => {
+  // Convert μg/m³ to ppm (approximate: 1 ppm ≈ 2000 μg/m³ for ozone)
+  const ozonePPM = ozone / 2000
+  
+  if (ozonePPM <= 0.054) return Math.round((50 / 0.054) * ozonePPM)
+  if (ozonePPM <= 0.070) return Math.round(((100 - 51) / (0.070 - 0.055)) * (ozonePPM - 0.055) + 51)
+  if (ozonePPM <= 0.085) return Math.round(((150 - 101) / (0.085 - 0.071)) * (ozonePPM - 0.071) + 101)
+  if (ozonePPM <= 0.105) return Math.round(((200 - 151) / (0.105 - 0.086)) * (ozonePPM - 0.086) + 151)
+  if (ozonePPM <= 0.200) return Math.round(((300 - 201) / (0.200 - 0.106)) * (ozonePPM - 0.106) + 201)
+  return 400
+}
+
+const calculateCOAQI = (co: number): number => {
+  // Convert μg/m³ to ppm (approximate: 1 ppm ≈ 1145 μg/m³ for CO)
+  const coPPM = co / 1145
+  
+  if (coPPM <= 4.4) return Math.round((50 / 4.4) * coPPM)
+  if (coPPM <= 9.4) return Math.round(((100 - 51) / (9.4 - 4.5)) * (coPPM - 4.5) + 51)
+  if (coPPM <= 12.4) return Math.round(((150 - 101) / (12.4 - 9.5)) * (coPPM - 9.5) + 101)
+  if (coPPM <= 15.4) return Math.round(((200 - 151) / (15.4 - 12.5)) * (coPPM - 12.5) + 151)
+  if (coPPM <= 30.4) return Math.round(((300 - 201) / (30.4 - 15.5)) * (coPPM - 15.5) + 201)
+  return Math.round(((500 - 301) / (50.4 - 30.5)) * (coPPM - 30.5) + 301)
+}
+
+// Calculate overall AQI (highest of individual pollutant AQIs)
+const calculateOverallAQI = (pm25: number, co: number, ozone: number): number => {
+  const pm25AQI = calculatePM25AQI(pm25)
+  const coAQI = calculateCOAQI(co)
+  const ozoneAQI = calculateOzoneAQI(ozone)
+  
+  return Math.max(pm25AQI, coAQI, ozoneAQI)
+}
+
+// Get air quality status based on AQI
+const getAirQualityStatus = (aqi: number): { status: string; color: string } => {
+  if (aqi <= 50) return { status: "Good", color: "text-green-400" }
+  if (aqi <= 100) return { status: "Moderate", color: "text-yellow-400" }
+  if (aqi <= 150) return { status: "Unhealthy for Sensitive Groups", color: "text-orange-400" }
+  if (aqi <= 200) return { status: "Unhealthy", color: "text-red-400" }
+  if (aqi <= 300) return { status: "Very Unhealthy", color: "text-purple-400" }
+  return { status: "Hazardous", color: "text-red-600" }
+}
+
 // Function to transform API data to chart format
 const transformToChartData = (apiData: AirQualityResponse): ChartDataPoint[] => {
   const { time, carbon_monoxide, pm2_5, ozone } = apiData.hourly
@@ -234,7 +287,6 @@ export default function CarbonTracker() {
   const [location, setLocation] = useState("")
   const [showDashboard, setShowDashboard] = useState(false)
   const [showInsights, setShowInsights] = useState(false)
-  const [currentAQI] = useState(78)
   const [apiResponse, setApiResponse] = useState<AirQualityResponse | null>(null)
   const [chartData, setChartData] = useState<ChartDataPoint[]>(mockChartData)
   const [isLoading, setIsLoading] = useState(false)
@@ -261,6 +313,37 @@ export default function CarbonTracker() {
     animationDelay: number;
     animationDuration: number;
   }>>([])
+
+  // Calculate current AQI and air quality status
+  const currentAirQualityData = useMemo(() => {
+    let pm25Value = 0;
+    let coValue = 0;
+    let ozoneValue = 0;
+
+    if (apiResponse) {
+      // Get the first non-null values from the API response
+      pm25Value = apiResponse.hourly.pm2_5.find(v => v !== null) || 0;
+      coValue = apiResponse.hourly.carbon_monoxide.find(v => v !== null) || 0;
+      ozoneValue = apiResponse.hourly.ozone.find(v => v !== null) || 0;
+    } else {
+      // Use mock data values if no API response
+      pm25Value = mockChartData[0].PM25;
+      coValue = mockChartData[0].CO;
+      ozoneValue = mockChartData[0].ozone;
+    }
+
+    const aqi = calculateOverallAQI(pm25Value, coValue, ozoneValue);
+    const qualityInfo = getAirQualityStatus(aqi);
+
+    return {
+      aqi,
+      status: qualityInfo.status,
+      statusColor: qualityInfo.color,
+      pm25: pm25Value,
+      co: coValue,
+      ozone: ozoneValue
+    };
+  }, [apiResponse]);
 
   useEffect(() => {
     // Generate particles on client side to avoid hydration mismatch
@@ -406,27 +489,13 @@ export default function CarbonTracker() {
     setShowInsights(true);
     
     try {
-      // Get current air quality values
-      let pm25Value = 0;
-      let coValue = 0;
-      let ozoneValue = 0;
+      // Use the calculated values from currentAirQualityData
+      const { pm25, co, ozone } = currentAirQualityData;
       
-      if (apiResponse) {
-        // Get the first non-null values from the API response
-        pm25Value = apiResponse.hourly.pm2_5.find(v => v !== null) || 0;
-        coValue = apiResponse.hourly.carbon_monoxide.find(v => v !== null) || 0;
-        ozoneValue = apiResponse.hourly.ozone.find(v => v !== null) || 0;
-      } else {
-        // Use mock data values if no API response
-        pm25Value = mockChartData[0].PM25;
-        coValue = mockChartData[0].CO;
-        ozoneValue = mockChartData[0].ozone;
-      }
-      
-      console.log('Fetching AI suggestions with values:', { pm25Value, coValue, ozoneValue });
+      console.log('Fetching AI suggestions with values:', { pm25, co, ozone });
       
       // Fetch AI suggestions
-      const aiResponse = await fetchAISuggestions(pm25Value, coValue, ozoneValue);
+      const aiResponse = await fetchAISuggestions(pm25, co, ozone);
       
       if (aiResponse && aiResponse.suggestions && aiResponse.suggestions.length === 3) {
         // Transform AI response to match our component structure
@@ -578,11 +647,11 @@ export default function CarbonTracker() {
                   <CardTitle className="text-3xl font-bold text-white">{locationDisplayName || location}</CardTitle>
                   <div className="flex items-center justify-center gap-4 mt-4">
                     <div className="text-center">
-                      <div className="text-4xl font-bold text-orange-400">{currentAQI}</div>
+                      <div className="text-4xl font-bold text-orange-400">{currentAirQualityData.aqi}</div>
                       <div className="text-sm text-white/70">AQI</div>
                     </div>
                     <div className="text-center">
-                      <div className="text-lg font-semibold text-orange-300">Moderate</div>
+                      <div className={`text-lg font-semibold ${currentAirQualityData.statusColor}`}>{currentAirQualityData.status}</div>
                       <div className="text-sm text-white/70">Air Quality</div>
                     </div>
                   </div>
@@ -656,7 +725,7 @@ export default function CarbonTracker() {
                 <Card className="rounded-2xl shadow-lg border border-red-400/30 bg-gradient-to-br from-red-500/25 via-white/15 to-red-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(239,68,68,0.3)] hover:border-red-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
                   <CardContent className="p-6 text-center">
                     <div className="text-3xl font-bold text-red-300 mb-2">
-                      {apiResponse ? (apiResponse.hourly.carbon_monoxide.filter(v => v !== null)[0] || 0).toFixed(1) : '153.0'}
+                      {currentAirQualityData.co.toFixed(1)}
                     </div>
                     <div className="text-lg font-semibold text-white">CO</div>
                     <div className="text-sm text-white/70">μg/m³</div>
@@ -665,7 +734,7 @@ export default function CarbonTracker() {
                 <Card className="rounded-2xl shadow-lg border border-orange-400/30 bg-gradient-to-br from-orange-500/25 via-white/15 to-orange-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(249,115,22,0.3)] hover:border-orange-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
                   <CardContent className="p-6 text-center">
                     <div className="text-3xl font-bold text-orange-300 mb-2">
-                      {apiResponse ? (apiResponse.hourly.pm2_5.filter(v => v !== null)[0] || 0).toFixed(1) : '3.2'}
+                      {currentAirQualityData.pm25.toFixed(1)}
                     </div>
                     <div className="text-lg font-semibold text-white">PM2.5</div>
                     <div className="text-sm text-white/70">μg/m³</div>
@@ -674,7 +743,7 @@ export default function CarbonTracker() {
                 <Card className="rounded-2xl shadow-lg border border-green-400/30 bg-gradient-to-br from-green-500/25 via-white/15 to-green-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(34,197,94,0.3)] hover:border-green-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
                   <CardContent className="p-6 text-center">
                     <div className="text-3xl font-bold text-green-300 mb-2">
-                      {apiResponse ? (apiResponse.hourly.ozone.filter(v => v !== null)[0] || 0).toFixed(1) : '61.0'}
+                      {currentAirQualityData.ozone.toFixed(1)}
                     </div>
                     <div className="text-lg font-semibold text-white">Ozone</div>
                     <div className="text-sm text-white/70">μg/m³</div>
@@ -750,11 +819,11 @@ export default function CarbonTracker() {
           <div className="max-w-4xl mx-auto text-center">
             <h3 className="text-2xl font-bold mb-8">Carbon Emission Tracker</h3>
             <div className="flex flex-wrap justify-center gap-8 mb-8">
-              <a href="#" className="flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
+              <a href="https://github.com/Amanaakash/carbon-track.git" className="flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
                 <Github className="h-5 w-5" />
                 GitHub Repo
               </a>
-              <a href="#" className="flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
+              <a href="https://kiitecell.org" className="flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
                 <ExternalLink className="h-5 w-5" />
                 Hackathon Credits
               </a>
