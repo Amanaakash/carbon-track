@@ -2,21 +2,58 @@
 
 import type React from "react"
 
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts"
 import { Search, TreePine, Bike, Zap, Github, ExternalLink, Leaf } from "lucide-react"
 
-// Mock data for the chart
-const mockChartData = [
-  { time: "00:00", CO2: 400, PM25: 25, CO: 1.2 },
-  { time: "04:00", CO2: 420, PM25: 30, CO: 1.5 },
-  { time: "08:00", CO2: 480, PM25: 45, CO: 2.1 },
-  { time: "12:00", CO2: 520, PM25: 55, CO: 2.8 },
-  { time: "16:00", CO2: 490, PM25: 40, CO: 2.3 },
-  { time: "20:00", CO2: 450, PM25: 35, CO: 1.8 },
+// TypeScript interface for API response
+interface AirQualityResponse {
+  latitude: number
+  longitude: number
+  generationtime_ms: number
+  utc_offset_seconds: number
+  timezone: string
+  timezone_abbreviation: string
+  elevation: number
+  hourly_units: {
+    time: string
+    carbon_monoxide: string
+    pm2_5: string
+    ozone: string
+  }
+  hourly: {
+    time: string[]
+    carbon_monoxide: (number | null)[]
+    pm2_5: (number | null)[]
+    ozone: (number | null)[]
+  }
+}
+
+interface ChartDataPoint {
+  time: string
+  CO: number
+  PM25: number
+  ozone: number
+}
+
+// Add this new interface after the existing interfaces
+interface GeocodeResponse {
+  lat: string;
+  lon: string;
+  display_name: string;
+}
+
+// Mock data for the chart (fallback) - based on real API response format
+const mockChartData: ChartDataPoint[] = [
+  { time: "00:00", CO: 145, PM25: 3.4, ozone: 63 },
+  { time: "04:00", CO: 157, PM25: 4.1, ozone: 44 },
+  { time: "08:00", CO: 168, PM25: 5.0, ozone: 40 },
+  { time: "12:00", CO: 149, PM25: 3.4, ozone: 68 },
+  { time: "16:00", CO: 153, PM25: 3.3, ozone: 69 },
+  { time: "20:00", CO: 151, PM25: 3.4, ozone: 68 },
 ]
 
 const aiSuggestions = [
@@ -37,14 +74,129 @@ const aiSuggestions = [
   },
 ]
 
+// Function to consume the Air Quality API
+const fetchAirQualityData = async (latitude: number, longitude: number): Promise<AirQualityResponse | null> => {
+  try {
+    const apiResponse = await fetch(
+      `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${latitude}&longitude=${longitude}&hourly=carbon_monoxide,pm2_5,ozone&timezone=auto`
+    )
+    
+    if (!apiResponse.ok) {
+      throw new Error(`API request failed with status: ${apiResponse.status}`)
+    }
+    
+    const data: AirQualityResponse = await apiResponse.json()
+    
+    // Log the API response data to console
+    console.log('API Response Status:', apiResponse.status)
+    console.log('API Response Headers:', Object.fromEntries(apiResponse.headers.entries()))
+    console.log('API Response Data:', data)
+    
+    return data
+  } catch (error) {
+    console.error('Error fetching air quality data:', error)
+    return null
+  }
+}
+
+// Add this new function for geocoding
+const geocodeLocation = async (cityName: string): Promise<{ lat: number; lon: number; displayName: string } | null> => {
+  try {
+    // Clean the input
+    const cleanCityName = cityName.trim();
+    if (!cleanCityName) {
+      throw new Error('Please enter a city name');
+    }
+    
+    // Using OpenStreetMap Nominatim API
+    const response = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(cleanCityName)}&limit=3&addressdetails=1`,
+      {
+        headers: {
+          'User-Agent': 'CarbonTracker/1.0' // Nominatim requires a User-Agent
+        }
+      }
+    );
+    
+    if (!response.ok) {
+      throw new Error(`Geocoding service unavailable (${response.status})`);
+    }
+    
+    const data: GeocodeResponse[] = await response.json();
+    
+    if (data.length === 0) {
+      throw new Error(`"${cleanCityName}" not found. Try using a different city name or include country (e.g., "Paris, France")`);
+    }
+    
+    // Prefer results that are cities, towns, or villages
+    const cityResult = data.find(item => 
+      item.display_name.includes('city') || 
+      item.display_name.includes('town') || 
+      item.display_name.includes('village') ||
+      data.length === 1
+    ) || data[0];
+    
+    return {
+      lat: parseFloat(cityResult.lat),
+      lon: parseFloat(cityResult.lon),
+      displayName: cityResult.display_name
+    };
+  } catch (error) {
+    console.error('Geocoding error:', error);
+    throw error; // Re-throw to handle in the calling function
+  }
+};
+
+// Function to transform API data to chart format
+const transformToChartData = (apiData: AirQualityResponse): ChartDataPoint[] => {
+  const { time, carbon_monoxide, pm2_5, ozone } = apiData.hourly
+  
+  return time.slice(0, 24).map((timestamp, index) => {
+    const hour = new Date(timestamp).getHours()
+    const formattedTime = `${hour.toString().padStart(2, '0')}:00`
+    
+    return {
+      time: formattedTime,
+      CO: carbon_monoxide[index] || 0, // Keep in μg/m³ as per API response
+      PM25: pm2_5[index] || 0,
+      ozone: ozone[index] || 0,
+    }
+  })
+}
+
 export default function CarbonTracker() {
   const [location, setLocation] = useState("")
   const [showDashboard, setShowDashboard] = useState(false)
   const [showInsights, setShowInsights] = useState(false)
   const [currentAQI] = useState(78)
+  const [apiResponse, setApiResponse] = useState<AirQualityResponse | null>(null)
+  const [chartData, setChartData] = useState<ChartDataPoint[]>(mockChartData)
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [coordinates, setCoordinates] = useState<{ lat: number; lon: number } | null>(null);
+  const [locationDisplayName, setLocationDisplayName] = useState("");
 
-  const particles = useMemo(() => {
-    return [...Array(80)].map((_, i) => {
+  const [particles, setParticles] = useState<Array<{
+    id: number;
+    size: number;
+    opacity: number;
+    left: number;
+    top: number;
+    animationDelay: number;
+    animationDuration: number;
+  }>>([])
+
+  const [heroParticles, setHeroParticles] = useState<Array<{
+    id: number;
+    left: number;
+    top: number;
+    animationDelay: number;
+    animationDuration: number;
+  }>>([])
+
+  useEffect(() => {
+    // Generate particles on client side to avoid hydration mismatch
+    const generatedParticles = [...Array(80)].map((_, i) => {
       const size = Math.random() * 6 + 2 // 2px to 8px
       const opacity = Math.random() * 0.6 + 0.1 // 0.1 to 0.7
       return {
@@ -57,14 +209,117 @@ export default function CarbonTracker() {
         animationDuration: 10 + Math.random() * 8,
       }
     })
+    setParticles(generatedParticles)
+
+    // Generate hero particles on client side
+    const generatedHeroParticles = [...Array(20)].map((_, i) => ({
+      id: i,
+      left: Math.random() * 100,
+      top: Math.random() * 100,
+      animationDelay: Math.random() * 10,
+      animationDuration: 8 + Math.random() * 4,
+    }))
+    setHeroParticles(generatedHeroParticles)
   }, [])
 
-  const handleLocationSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (location.trim()) {
-      setShowDashboard(true)
+  // Enhanced geocoding function with better error handling
+  const geocodeLocation = async (cityName: string): Promise<{ lat: number; lon: number; displayName: string } | null> => {
+    try {
+      // Clean the input
+      const cleanCityName = cityName.trim();
+      if (!cleanCityName) {
+        throw new Error('Please enter a city name');
+      }
+      
+      // Using OpenStreetMap Nominatim API
+      const response = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(cleanCityName)}&limit=3&addressdetails=1`,
+        {
+          headers: {
+            'User-Agent': 'CarbonTracker/1.0' // Nominatim requires a User-Agent
+          }
+        }
+      );
+      
+      if (!response.ok) {
+        throw new Error(`Geocoding service unavailable (${response.status})`);
+      }
+      
+      const data: GeocodeResponse[] = await response.json();
+      
+      if (data.length === 0) {
+        throw new Error(`"${cleanCityName}" not found. Try using a different city name or include country (e.g., "Paris, France")`);
+      }
+      
+      // Prefer results that are cities, towns, or villages
+      const cityResult = data.find(item => 
+        item.display_name.includes('city') || 
+        item.display_name.includes('town') || 
+        item.display_name.includes('village') ||
+        data.length === 1
+      ) || data[0];
+      
+      return {
+        lat: parseFloat(cityResult.lat),
+        lon: parseFloat(cityResult.lon),
+        displayName: cityResult.display_name
+      };
+    } catch (error) {
+      console.error('Geocoding error:', error);
+      throw error; // Re-throw to handle in the calling function
     }
-  }
+  };
+
+  // Update the handleLocationSubmit function
+  const handleLocationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!location.trim()) {
+      setError('Please enter a city name');
+      return;
+    }
+    
+    setIsLoading(true);
+    setError(null);
+    
+    try {
+      // Geocode the location
+      const geocodeResult = await geocodeLocation(location);
+      
+      if (!geocodeResult) {
+        throw new Error('Failed to geocode location');
+      }
+      
+      console.log('Geocoded location:', geocodeResult);
+      setCoordinates({ lat: geocodeResult.lat, lon: geocodeResult.lon });
+      
+      // Extract city name from the full display name
+      const cityName = geocodeResult.displayName.split(',')[0];
+      setLocationDisplayName(cityName);
+      
+      // Fetch air quality data
+      const airQualityData = await fetchAirQualityData(geocodeResult.lat, geocodeResult.lon);
+      
+      if (airQualityData) {
+        setApiResponse(airQualityData);
+        const transformedData = transformToChartData(airQualityData);
+        setChartData(transformedData);
+        setShowDashboard(true);
+      } else {
+        setError('Failed to fetch air quality data for this location. Using sample data.');
+        setChartData(mockChartData);
+        setShowDashboard(true);
+      }
+      
+    } catch (error) {
+      if (error instanceof Error) {
+        setError(error.message);
+      } else {
+        setError('An unexpected error occurred. Please try again.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   const scrollToLocation = () => {
     document.getElementById("location-section")?.scrollIntoView({ behavior: "smooth" })
@@ -128,7 +383,7 @@ export default function CarbonTracker() {
                 onClick={scrollToFooter}
                 className="text-white hover:text-green-300 transition-colors font-medium"
               >
-                Footer
+                About Us
               </button>
             </div>
           </div>
@@ -140,22 +395,22 @@ export default function CarbonTracker() {
         <div className="absolute inset-0 bg-black/10"></div>
 
         <div className="absolute inset-0 overflow-hidden">
-          {[...Array(20)].map((_, i) => (
+          {heroParticles.map((particle) => (
             <div
-              key={i}
+              key={particle.id}
               className="absolute w-2 h-2 bg-white/20 rounded-full animate-float"
               style={{
-                left: `${Math.random() * 100}%`,
-                top: `${Math.random() * 100}%`,
-                animationDelay: `${Math.random() * 10}s`,
-                animationDuration: `${8 + Math.random() * 4}s`,
+                left: `${particle.left}%`,
+                top: `${particle.top}%`,
+                animationDelay: `${particle.animationDelay}s`,
+                animationDuration: `${particle.animationDuration}s`,
               }}
             />
           ))}
         </div>
 
         <div className="container mx-auto px-6 text-center relative z-10">
-          <h1 className="text-5xl md:text-7xl font-bold mb-6 leading-tight">Carbon Footprint in Real-Time 🌱</h1>
+          <h1 className="text-5xl md:text-7xl font-bold mb-6 leading-tight">Breathe Better. Live Smarter.</h1>
           <p className="text-xl md:text-2xl mb-12 max-w-4xl mx-auto leading-relaxed opacity-90">
             Get live air quality insights, visualize pollution levels, and receive AI-driven suggestions to reduce your
             impact.
@@ -174,7 +429,7 @@ export default function CarbonTracker() {
       <section id="location-section" className="py-20 bg-black/20 backdrop-blur-sm">
         <div className="container mx-auto px-6">
           <div className="max-w-2xl mx-auto text-center">
-            <p className="text-white/80 mb-8 text-lg">Enter your location to check live carbon emissions.</p>
+            <p className="text-white font-bold mb-8 text-2xl">Enter your location to check live carbon emissions.</p>
             <form onSubmit={handleLocationSubmit} className="relative">
               <div className="relative">
                 <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400 h-5 w-5" />
@@ -188,9 +443,10 @@ export default function CarbonTracker() {
               </div>
               <Button
                 type="submit"
-                className="mt-6 px-8 py-3 rounded-2xl bg-gradient-to-r from-green-500 to-teal-500 hover:from-green-600 hover:to-teal-600 hover:shadow-[0_0_25px_rgba(16,185,129,0.4)] hover:scale-105 text-white shadow-lg transition-all duration-300 ease-in-out"
+                disabled={isLoading}
+                className="mt-6 px-8 py-3 rounded-2xl bg-gradient-to-r from-green-500 to-teal-500 hover:from-green-600 hover:to-teal-600 hover:shadow-[0_0_25px_rgba(16,185,129,0.4)] hover:scale-105 text-white shadow-lg transition-all duration-300 ease-in-out disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Check Air Quality
+                {isLoading ? 'Loading...' : 'Check Air Quality'}
               </Button>
             </form>
           </div>
@@ -205,7 +461,7 @@ export default function CarbonTracker() {
               {/* Location & AQI Card */}
               <Card className="mb-12 rounded-2xl shadow-lg border border-white/20 bg-gradient-to-br from-white/15 via-white/10 to-white/5 backdrop-blur-md hover:shadow-[0_0_30px_rgba(255,255,255,0.1)] hover:border-white/30 hover:scale-[1.02] transition-all duration-300 ease-in-out">
                 <CardHeader className="text-center pb-4">
-                  <CardTitle className="text-3xl font-bold text-white">{location}</CardTitle>
+                  <CardTitle className="text-3xl font-bold text-white">{locationDisplayName || location}</CardTitle>
                   <div className="flex items-center justify-center gap-4 mt-4">
                     <div className="text-center">
                       <div className="text-4xl font-bold text-orange-400">{currentAQI}</div>
@@ -227,7 +483,7 @@ export default function CarbonTracker() {
                 <CardContent>
                   <div className="h-80">
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={mockChartData}>
+                      <LineChart data={chartData}>
                         <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
                         <XAxis dataKey="time" tick={{ fill: "white" }} />
                         <YAxis tick={{ fill: "white" }} />
@@ -243,10 +499,11 @@ export default function CarbonTracker() {
                         />
                         <Line
                           type="monotone"
-                          dataKey="CO2"
-                          stroke="#10b981"
+                          dataKey="CO"
+                          stroke="#ef4444"
                           strokeWidth={3}
-                          dot={{ fill: "#10b981", strokeWidth: 2, r: 4 }}
+                          dot={{ fill: "#ef4444", strokeWidth: 2, r: 4 }}
+                          name="Carbon Monoxide (μg/m³)"
                         />
                         <Line
                           type="monotone"
@@ -254,13 +511,15 @@ export default function CarbonTracker() {
                           stroke="#f59e0b"
                           strokeWidth={3}
                           dot={{ fill: "#f59e0b", strokeWidth: 2, r: 4 }}
+                          name="PM2.5 (μg/m³)"
                         />
                         <Line
                           type="monotone"
-                          dataKey="CO"
-                          stroke="#ef4444"
+                          dataKey="ozone"
+                          stroke="#10b981"
                           strokeWidth={3}
-                          dot={{ fill: "#ef4444", strokeWidth: 2, r: 4 }}
+                          dot={{ fill: "#10b981", strokeWidth: 2, r: 4 }}
+                          name="Ozone (μg/m³)"
                         />
                       </LineChart>
                     </ResponsiveContainer>
@@ -268,27 +527,43 @@ export default function CarbonTracker() {
                 </CardContent>
               </Card>
 
+              {/* Error Display */}
+              {error && (
+                <Card className="mb-6 rounded-2xl shadow-lg border border-yellow-400/30 bg-gradient-to-br from-yellow-500/25 via-white/15 to-yellow-500/10 backdrop-blur-md">
+                  <CardContent className="p-6 text-center">
+                    <div className="text-yellow-300 mb-2">⚠️ Notice</div>
+                    <div className="text-white">{error}</div>
+                  </CardContent>
+                </Card>
+              )}
+
               {/* Pollutant Cards */}
               <div className="grid md:grid-cols-3 gap-6 mb-12">
-                <Card className="rounded-2xl shadow-lg border border-green-400/30 bg-gradient-to-br from-green-500/25 via-white/15 to-green-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(34,197,94,0.3)] hover:border-green-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
+                <Card className="rounded-2xl shadow-lg border border-red-400/30 bg-gradient-to-br from-red-500/25 via-white/15 to-red-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(239,68,68,0.3)] hover:border-red-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
                   <CardContent className="p-6 text-center">
-                    <div className="text-3xl font-bold text-green-300 mb-2">520</div>
-                    <div className="text-lg font-semibold text-white">CO₂</div>
-                    <div className="text-sm text-white/70">ppm</div>
+                    <div className="text-3xl font-bold text-red-300 mb-2">
+                      {apiResponse ? (apiResponse.hourly.carbon_monoxide.filter(v => v !== null)[0] || 0).toFixed(1) : '153.0'}
+                    </div>
+                    <div className="text-lg font-semibold text-white">CO</div>
+                    <div className="text-sm text-white/70">μg/m³</div>
                   </CardContent>
                 </Card>
                 <Card className="rounded-2xl shadow-lg border border-orange-400/30 bg-gradient-to-br from-orange-500/25 via-white/15 to-orange-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(249,115,22,0.3)] hover:border-orange-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
                   <CardContent className="p-6 text-center">
-                    <div className="text-3xl font-bold text-orange-300 mb-2">55</div>
+                    <div className="text-3xl font-bold text-orange-300 mb-2">
+                      {apiResponse ? (apiResponse.hourly.pm2_5.filter(v => v !== null)[0] || 0).toFixed(1) : '3.2'}
+                    </div>
                     <div className="text-lg font-semibold text-white">PM2.5</div>
                     <div className="text-sm text-white/70">μg/m³</div>
                   </CardContent>
                 </Card>
-                <Card className="rounded-2xl shadow-lg border border-red-400/30 bg-gradient-to-br from-red-500/25 via-white/15 to-red-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(239,68,68,0.3)] hover:border-red-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
+                <Card className="rounded-2xl shadow-lg border border-green-400/30 bg-gradient-to-br from-green-500/25 via-white/15 to-green-500/10 backdrop-blur-md hover:shadow-[0_0_25px_rgba(34,197,94,0.3)] hover:border-green-400/50 hover:scale-105 transition-all duration-300 ease-in-out">
                   <CardContent className="p-6 text-center">
-                    <div className="text-3xl font-bold text-red-300 mb-2">2.8</div>
-                    <div className="text-lg font-semibold text-white">CO</div>
-                    <div className="text-sm text-white/70">mg/m³</div>
+                    <div className="text-3xl font-bold text-green-300 mb-2">
+                      {apiResponse ? (apiResponse.hourly.ozone.filter(v => v !== null)[0] || 0).toFixed(1) : '61.0'}
+                    </div>
+                    <div className="text-lg font-semibold text-white">Ozone</div>
+                    <div className="text-sm text-white/70">μg/m³</div>
                   </CardContent>
                 </Card>
               </div>
